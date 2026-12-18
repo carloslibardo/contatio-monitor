@@ -6,6 +6,11 @@ on:
   schedule:
     - cron: "*/5 * * * *"
   workflow_dispatch:
+    inputs:
+      forcar_falha:
+        description: "Teste do alarme: inclui uma rota que sempre falha"
+        type: boolean
+        default: false
 permissions:
   issues: write
   contents: write
@@ -33,6 +38,7 @@ jobs:
           checa POST https://auth.shippit.app/api/webhooks/asaas/plans            401 "webhook Asaas planos"
           checa GET  https://mcp.contatio.ai/.well-known/oauth-protected-resource 200 "MCP"
           checa GET  "https://auth.shippit.app/api/lgpd/optout?token=invalido"    400 "descadastro LGPD"
+          if [ "${{ inputs.forcar_falha || false }}" = "true" ]; then checa GET https://contatio.ai/rota-inexistente-teste 200 "TESTE do alarme (forcado)"; fi
           printf 'falhas<<EOF\n%b\nEOF\n' "$falhas" >> "$GITHUB_OUTPUT"
       - name: Abrir ou fechar issue
         env: { GH_TOKEN: "${{ github.token }}", FALHAS: "${{ steps.c.outputs.falhas }}" }
