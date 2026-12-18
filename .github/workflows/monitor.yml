@@ -1,0 +1,60 @@
+name: monitor
+# Confere a cada 5 min se as rotas publicas da Contatio respondem pelo tunel.
+# Falhou: o job fica vermelho (o GitHub manda e-mail) e abre uma issue; voltou: fecha a issue.
+# So URLs publicas e codigos HTTP. Nenhum dado de cliente, nenhum segredo.
+on:
+  schedule:
+    - cron: "*/5 * * * *"
+  workflow_dispatch:
+permissions:
+  issues: write
+  contents: write
+concurrency: { group: monitor, cancel-in-progress: false }
+jobs:
+  checar:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Conferir rotas
+        id: c
+        run: |
+          set -u
+          falhas=""
+          checa() { # metodo url esperado nome
+            for t in 1 2 3; do
+              got=$(curl -s -o /dev/null -m 20 -X "$1" -w '%{http_code}' "$2" || echo 000)
+              [ "$got" = "$3" ] && { echo "ok   $4 ($got)"; return; }
+              sleep 10
+            done
+            echo "FALHA $4: esperado $3, veio $got"; falhas="$falhas\n- $4: esperado $3, veio $got"
+          }
+          checa GET  https://contatio.ai/                                         200 "site contatio.ai"
+          checa GET  https://auth.shippit.app/healthz                             200 "auth healthz"
+          checa POST https://auth.shippit.app/api/webhooks/asaas/plans            401 "webhook Asaas planos"
+          checa GET  https://mcp.contatio.ai/.well-known/oauth-protected-resource 200 "MCP"
+          checa GET  "https://auth.shippit.app/api/lgpd/optout?token=invalido"    400 "descadastro LGPD"
+          printf 'falhas<<EOF\n%b\nEOF\n' "$falhas" >> "$GITHUB_OUTPUT"
+      - name: Abrir ou fechar issue
+        env: { GH_TOKEN: "${{ github.token }}", FALHAS: "${{ steps.c.outputs.falhas }}" }
+        run: |
+          aberta=$(gh issue list -R "$GITHUB_REPOSITORY" -l fora-do-ar -s open --json number -q '.[0].number')
+          if [ -n "$(echo "$FALHAS" | tr -d '[:space:]')" ]; then
+            if [ -z "$aberta" ]; then
+              gh label create fora-do-ar -R "$GITHUB_REPOSITORY" -c B60205 2>/dev/null || true
+              gh issue create -R "$GITHUB_REPOSITORY" -l fora-do-ar -t "Contatio fora do ar $(date -u +%FT%TZ)" -b "$(printf 'Rotas falhando (3 tentativas cada):\n%s\n\nRun: %s/%s/actions/runs/%s' "$FALHAS" "$GITHUB_SERVER_URL" "$GITHUB_REPOSITORY" "$GITHUB_RUN_ID")"
+            fi
+            exit 1
+          elif [ -n "$aberta" ]; then
+            gh issue close "$aberta" -R "$GITHUB_REPOSITORY" -c "Voltou ao ar em $(date -u +%FT%TZ)."
+          fi
+  manter-vivo:
+    # O GitHub desliga cron de repo publico sem commit por 60 dias; um commit por mes evita isso.
+    if: github.event_name == 'schedule'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          [ "$(date -u +%d%H%M | cut -c1-4)" = "0103" ] || exit 0
+          date -u +%FT%TZ > .ultimo-keepalive
+          git config user.name monitor-bot; git config user.email monitor-bot@users.noreply.github.com
+          git add .ultimo-keepalive && git commit -m "keepalive mensal" && git push
